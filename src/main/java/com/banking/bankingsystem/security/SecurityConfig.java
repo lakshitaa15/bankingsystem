@@ -52,29 +52,44 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
-            SecurityContextRepository securityContextRepository) throws Exception {
+            SecurityContextRepository securityContextRepository)
+            throws Exception {
 
         http
-                // Temporary local-development API configuration.
-                // We will add SPA-compatible CSRF protection before deployment.
+                // Local development configuration only.
                 .csrf(AbstractHttpConfigurer::disable)
 
                 .securityContext(context ->
-                        context.securityContextRepository(securityContextRepository)
-                )
+                        context.securityContextRepository(
+                                securityContextRepository))
 
                 .authorizeHttpRequests(auth -> auth
 
-                        // Login and authentication APIs
-                        .requestMatchers("/api/auth/login").permitAll()
+                        // Public authentication endpoints
+                        .requestMatchers(
+                                "/api/auth/login",
+                                "/api/auth/activate"
+                        ).permitAll()
+
+                        // Other authentication endpoints require login
                         .requestMatchers("/api/auth/**").authenticated()
 
-                        // Admin-only APIs
-                        .requestMatchers(HttpMethod.GET, "/api/customers").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.POST, "/api/customers").hasRole("ADMIN")
+                        // Admin-only customer APIs
+                        .requestMatchers(
+                                HttpMethod.GET, "/api/customers"
+                        ).hasRole("ADMIN")
 
-                        .requestMatchers(HttpMethod.GET, "/api/accounts").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.POST, "/api/accounts").hasRole("ADMIN")
+                        .requestMatchers(
+                                HttpMethod.POST, "/api/customers"
+                        ).hasRole("ADMIN")
+
+                        .requestMatchers(
+                                HttpMethod.GET, "/api/accounts"
+                        ).hasRole("ADMIN")
+
+                        .requestMatchers(
+                                HttpMethod.POST, "/api/accounts"
+                        ).hasRole("ADMIN")
 
                         .requestMatchers(
                                 "/api/reports/**",
@@ -85,14 +100,16 @@ public class SecurityConfig {
                                 "/api/accounts/*/status"
                         ).hasRole("ADMIN")
 
-                        // All other API requests require login
-                        .requestMatchers("/api/**").authenticated()
+                        .requestMatchers("/api/admin/**")
+                        .hasRole("ADMIN")
 
-                        // Allow non-API routes such as frontend development resources
-                        .anyRequest().permitAll()
+                        .requestMatchers("/api/**")
+                        .authenticated()
+
+                        .anyRequest()
+                        .permitAll()
                 )
 
-                // React will provide its own login page.
                 .formLogin(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable);
 

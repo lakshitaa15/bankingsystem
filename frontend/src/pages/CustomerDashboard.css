@@ -509,4 +509,24 @@
     .customer-welcome-card h2 {
         font-size: 25px;
     }
+
+    /* Fix customer panel heading visibility */
+    .customer-panel {
+        color: #20314d;
+    }
+
+    .customer-panel-heading h2,
+    .customer-panel > h2 {
+        color: #20314d !important;
+        opacity: 1 !important;
+        visibility: visible !important;
+        font-weight: 700;
+    }
+
+    /* Keep panel descriptions readable */
+    .customer-panel-heading p {
+        color: #64748b !important;
+        opacity: 1;
+    }
+
 }

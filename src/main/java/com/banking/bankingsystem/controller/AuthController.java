@@ -35,28 +35,38 @@ public class AuthController {
             AuthenticationManager authenticationManager,
             SecurityContextRepository securityContextRepository,
             BankUserRepository bankUserRepository) {
-
         this.authenticationManager = authenticationManager;
         this.securityContextRepository = securityContextRepository;
         this.bankUserRepository = bankUserRepository;
     }
 
-    // LOGIN API
     @PostMapping("/login")
     public ResponseEntity<?> login(
             @RequestBody LoginRequest loginRequest,
             HttpServletRequest request,
             HttpServletResponse response) {
 
-        try {
+        if (loginRequest.username() == null ||
+                loginRequest.username().isBlank() ||
+                loginRequest.password() == null ||
+                loginRequest.password().isBlank()) {
 
+            return ResponseEntity.badRequest()
+                    .body(Map.of("message", "Account number and password are required"));
+        }
+
+        try {
             Authentication authentication =
                     authenticationManager.authenticate(
                             UsernamePasswordAuthenticationToken.unauthenticated(
-                                    loginRequest.username(),
+                                    loginRequest.username().trim(),
                                     loginRequest.password()
                             )
                     );
+
+            BankUser bankUser = bankUserRepository
+                    .findByUsername(authentication.getName())
+                    .orElseThrow();
 
             SecurityContext context =
                     SecurityContextHolder.createEmptyContext();
@@ -64,14 +74,9 @@ public class AuthController {
             context.setAuthentication(authentication);
             SecurityContextHolder.setContext(context);
 
-            // Save login session
             securityContextRepository.saveContext(
                     context, request, response
             );
-
-            BankUser bankUser = bankUserRepository
-                    .findByUsername(authentication.getName())
-                    .orElseThrow();
 
             String customerCode = bankUser.getCustomer() == null
                     ? null
@@ -87,25 +92,17 @@ public class AuthController {
             );
 
         } catch (AuthenticationException exception) {
-
-            return ResponseEntity
-                    .status(HttpStatus.UNAUTHORIZED)
-                    .body(Map.of(
-                            "message",
-                            "Invalid username or password"
-                    ));
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("message", "Invalid account number or password"));
         }
     }
 
-    // CURRENT LOGGED-IN USER
     @GetMapping("/me")
     public ResponseEntity<?> currentUser(Authentication authentication) {
 
         if (authentication == null ||
                 !authentication.isAuthenticated()) {
-
-            return ResponseEntity
-                    .status(HttpStatus.UNAUTHORIZED)
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(Map.of("message", "Not logged in"));
         }
 
@@ -127,7 +124,6 @@ public class AuthController {
         );
     }
 
-    // LOGOUT API
     @PostMapping("/logout")
     public ResponseEntity<?> logout(
             HttpServletRequest request,
@@ -144,19 +140,15 @@ public class AuthController {
         );
     }
 
-    // LOGIN REQUEST
     public record LoginRequest(
             String username,
             String password
-    ) {
-    }
+    ) {}
 
-    // LOGIN RESPONSE
     public record AuthResponse(
             String username,
             String role,
             String customerCode,
             String message
-    ) {
-    }
+    ) {}
 }

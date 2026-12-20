@@ -6,6 +6,7 @@ const API = "/api";
 
 async function apiRequest(url, options = {}) {
     const response = await fetch(url, {
+        credentials: "include",
         ...options,
         headers: {
             ...(options.body ? { "Content-Type": "application/json" } : {}),
@@ -46,11 +47,8 @@ function newTransactionId() {
     return "WEB-" + Date.now();
 }
 
-function CustomerDashboard({ onBack }) {
-    const [customers, setCustomers] = useState([]);
-    const [customerCode, setCustomerCode] = useState("");
+function CustomerDashboard({ onBack, customerCode }) {
     const [customer, setCustomer] = useState(null);
-
     const [accounts, setAccounts] = useState([]);
     const [transactions, setTransactions] = useState([]);
     const [accountNumber, setAccountNumber] = useState("");
@@ -65,29 +63,7 @@ function CustomerDashboard({ onBack }) {
     const [message, setMessage] = useState("");
     const [receipt, setReceipt] = useState(null);
 
-    // Load available customers for demonstration
-    useEffect(() => {
-        async function loadCustomers() {
-            try {
-                setLoading(true);
-                const data = await apiRequest(`${API}/customers`);
-
-                setCustomers(data);
-
-                if (data.length > 0) {
-                    setCustomerCode(data[0].customerCode);
-                }
-            } catch (err) {
-                setError(err.message);
-            } finally {
-                setLoading(false);
-            }
-        }
-
-        loadCustomers();
-    }, []);
-
-    // Load selected customer's data
+    // Load only the logged-in customer's data
     async function loadCustomerData(code) {
         if (!code) return;
 
@@ -140,7 +116,6 @@ function CustomerDashboard({ onBack }) {
         0
     );
 
-    // Refresh after successful transactions
     async function refreshData() {
         if (customerCode) {
             await loadCustomerData(customerCode);
@@ -312,21 +287,6 @@ function CustomerDashboard({ onBack }) {
                         <h1>{activeTab}</h1>
                         <p>Welcome, {customer?.fullName || "Customer"}!</p>
                     </div>
-
-                    <div className="customer-selector">
-                        <label>Select Customer</label>
-                        <select
-                            value={customerCode}
-                            onChange={(e) => setCustomerCode(e.target.value)}
-                        >
-                            <option value="">Select customer</option>
-                            {customers.map((c) => (
-                                <option key={c.id} value={c.customerCode}>
-                                    {c.fullName} ({c.customerCode})
-                                </option>
-                            ))}
-                        </select>
-                    </div>
                 </header>
 
                 {error && (
@@ -344,12 +304,20 @@ function CustomerDashboard({ onBack }) {
                 )}
 
                 {loading && (
-                    <p className="customer-loading">Loading your banking details...</p>
+                    <p className="customer-loading">
+                        Loading your banking details...
+                    </p>
                 )}
 
-                {!loading && customers.length === 0 && (
+                {!loading && !customerCode && (
                     <div className="customer-panel">
-                        No customers found. Please register a customer through the Admin Portal first.
+                        Customer account information is missing. Please log in again.
+                    </div>
+                )}
+
+                {!loading && customerCode && !customer && !error && (
+                    <div className="customer-panel">
+                        Loading customer information...
                     </div>
                 )}
 
@@ -437,9 +405,10 @@ function CustomerDashboard({ onBack }) {
                                             <h3>{account.accountHolderName}</h3>
                                             <span>Account Number: {account.accountNumber}</span>
                                             <h2>{money(account.balance)}</h2>
+
                                             <span className="customer-status">
-                        {account.status}
-                      </span>
+                                                {account.status}
+                                            </span>
 
                                             <button
                                                 onClick={() => {
@@ -473,7 +442,6 @@ function CustomerDashboard({ onBack }) {
                                     busy={busy}
                                     buttonText="Deposit Money"
                                 />
-
                             </section>
                         )}
 
@@ -493,7 +461,6 @@ function CustomerDashboard({ onBack }) {
                                     busy={busy}
                                     buttonText="Withdraw Money"
                                 />
-
                             </section>
                         )}
 
@@ -503,8 +470,10 @@ function CustomerDashboard({ onBack }) {
                                 <h2>Transfer Money</h2>
                                 <p>Send money to another bank account.</p>
 
-                                <form className="customer-money-form" onSubmit={handleTransfer}>
-
+                                <form
+                                    className="customer-money-form"
+                                    onSubmit={handleTransfer}
+                                >
                                     <label>From Account</label>
                                     <select
                                         required
@@ -512,8 +481,12 @@ function CustomerDashboard({ onBack }) {
                                         onChange={(e) => setAccountNumber(e.target.value)}
                                     >
                                         <option value="">Select source account</option>
+
                                         {accounts.map((account) => (
-                                            <option key={account.id} value={account.accountNumber}>
+                                            <option
+                                                key={account.id}
+                                                value={account.accountNumber}
+                                            >
                                                 {account.accountNumber} ({money(account.balance)})
                                             </option>
                                         ))}
@@ -541,7 +514,6 @@ function CustomerDashboard({ onBack }) {
                                     <button type="submit" disabled={busy}>
                                         {busy ? "Processing..." : "Transfer Money"}
                                     </button>
-
                                 </form>
                             </section>
                         )}
@@ -566,12 +538,30 @@ function CustomerDashboard({ onBack }) {
                                 <h2>My Profile</h2>
 
                                 <div className="customer-profile">
-                                    <div><span>Full Name</span><strong>{customer.fullName}</strong></div>
-                                    <div><span>Customer Code</span><strong>{customer.customerCode}</strong></div>
-                                    <div><span>Email</span><strong>{customer.email}</strong></div>
-                                    <div><span>Phone</span><strong>{customer.phone}</strong></div>
-                                    <div><span>Address</span><strong>{customer.address || "-"}</strong></div>
-                                    <div><span>Customer Status</span><strong>{customer.status}</strong></div>
+                                    <div>
+                                        <span>Full Name</span>
+                                        <strong>{customer.fullName}</strong>
+                                    </div>
+                                    <div>
+                                        <span>Customer Code</span>
+                                        <strong>{customer.customerCode}</strong>
+                                    </div>
+                                    <div>
+                                        <span>Email</span>
+                                        <strong>{customer.email}</strong>
+                                    </div>
+                                    <div>
+                                        <span>Phone</span>
+                                        <strong>{customer.phone}</strong>
+                                    </div>
+                                    <div>
+                                        <span>Address</span>
+                                        <strong>{customer.address || "-"}</strong>
+                                    </div>
+                                    <div>
+                                        <span>Customer Status</span>
+                                        <strong>{customer.status}</strong>
+                                    </div>
                                 </div>
                             </section>
                         )}
@@ -583,12 +573,30 @@ function CustomerDashboard({ onBack }) {
                                 <p>Transaction processed successfully.</p>
 
                                 <div className="customer-profile">
-                                    <div><span>Transaction ID</span><strong>{receipt.transactionId}</strong></div>
-                                    <div><span>Transaction Type</span><strong>{receipt.transactionType}</strong></div>
-                                    <div><span>Amount</span><strong>{money(receipt.amount)}</strong></div>
-                                    <div><span>Status</span><strong>{receipt.status}</strong></div>
-                                    <div><span>Balance After</span><strong>{money(receipt.balanceAfter)}</strong></div>
-                                    <div><span>Date</span><strong>{dateFormat(receipt.transactionDate)}</strong></div>
+                                    <div>
+                                        <span>Transaction ID</span>
+                                        <strong>{receipt.transactionId}</strong>
+                                    </div>
+                                    <div>
+                                        <span>Transaction Type</span>
+                                        <strong>{receipt.transactionType}</strong>
+                                    </div>
+                                    <div>
+                                        <span>Amount</span>
+                                        <strong>{money(receipt.amount)}</strong>
+                                    </div>
+                                    <div>
+                                        <span>Status</span>
+                                        <strong>{receipt.status}</strong>
+                                    </div>
+                                    <div>
+                                        <span>Balance After</span>
+                                        <strong>{money(receipt.balanceAfter)}</strong>
+                                    </div>
+                                    <div>
+                                        <span>Date</span>
+                                        <strong>{dateFormat(receipt.transactionDate)}</strong>
+                                    </div>
                                 </div>
                             </section>
                         )}
@@ -670,9 +678,9 @@ function TransactionTable({ transactions }) {
                         <td>{txn.transactionType}</td>
                         <td>{money(txn.amount)}</td>
                         <td>
-                <span className={`customer-status ${txn.status?.toLowerCase()}`}>
-                  {txn.status}
-                </span>
+                                <span className={`customer-status ${txn.status?.toLowerCase()}`}>
+                                    {txn.status}
+                                </span>
                         </td>
                         <td>{money(txn.balanceAfter)}</td>
                         <td>{dateFormat(txn.transactionDate)}</td>

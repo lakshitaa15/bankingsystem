@@ -193,4 +193,27 @@ footer {
   .portal-card p {
     min-height: auto;
   }
+
+  .app-loading {
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    flex-direction: column;
+    gap: 15px;
+    font-family: Arial, sans-serif;
+    color: #172b4d;
+    background: #f4f6fa;
+    font-size: 16px;
+  }
+
+  .app-loading button {
+    padding: 10px 20px;
+    background: #205b91;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
 }

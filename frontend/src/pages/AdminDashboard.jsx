@@ -4,19 +4,9 @@ import "./AdminDashboard.css";
 
 const API = "/api";
 
-function formatMoney(value) {
-    return "₹" + Number(value || 0).toLocaleString("en-IN", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-    });
-}
-
-function formatDate(value) {
-    return value ? new Date(value).toLocaleString("en-IN") : "-";
-}
-
 async function apiRequest(url, options = {}) {
-    const response = await fetch(url, {
+    const response = await fetch(`${API}${url}`, {
+        credentials: "include",
         ...options,
         headers: {
             ...(options.body ? { "Content-Type": "application/json" } : {}),
@@ -35,97 +25,223 @@ async function apiRequest(url, options = {}) {
 
     if (!response.ok) {
         throw new Error(
-            data?.message || data?.error || data || `Request failed: ${response.status}`
+            data?.message ||
+            data?.error ||
+            (typeof data === "string" ? data : null) ||
+            `Request failed (${response.status})`
         );
     }
 
     return data;
 }
 
+function formatMoney(value) {
+    return "₹" + Number(value || 0).toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+    });
+}
+
+function formatDate(value) {
+    if (!value) return "N/A";
+
+    const date = new Date(value);
+
+    return Number.isNaN(date.getTime())
+        ? value
+        : date.toLocaleString("en-IN");
+}
+
+function StatusBadge({ status }) {
+    const value = String(status || "UNKNOWN").toLowerCase();
+
+    return (
+        <span className={`status-badge ${value}`}>
+            {status || "UNKNOWN"}
+        </span>
+    );
+}
+
+function getFailureDetails(item) {
+    const category =
+        item.errorCategory ||
+        item.error_category ||
+        item.errorCode ||
+        item.error_code ||
+        "UNKNOWN";
+
+    const reason =
+        item.failureReason ||
+        item.failure_reason ||
+        item.reason ||
+        item.errorMessage ||
+        item.error_message ||
+        item.message ||
+        "No failure description provided";
+
+    return {
+        category: String(category).trim().toUpperCase(),
+        reason: String(reason).trim(),
+    };
+}
+
+const failureLabels = {
+    INSUFFICIENT_BALANCE: "Insufficient Balance",
+    ACCOUNT_INACTIVE: "Account Inactive / Frozen",
+    DUPLICATE_TRANSACTION: "Duplicate Transaction",
+    VALIDATION_ERROR: "Validation Error",
+};
+
 function AdminDashboard({ onBack }) {
     const [activeTab, setActiveTab] = useState("Overview");
 
     const [customers, setCustomers] = useState([]);
     const [accounts, setAccounts] = useState([]);
+    const [transactions, setTransactions] = useState([]);
     const [failedTransactions, setFailedTransactions] = useState([]);
 
-    const [transactions, setTransactions] = useState([]);
-    const [selectedAccount, setSelectedAccount] = useState("");
+    const [reports, setReports] = useState({
+        topAccounts: [],
+        failedByReason: [],
+        dailySummary: [],
+        activeAccounts: [],
+    });
 
-    const [dailyReports, setDailyReports] = useState([]);
-    const [topAccounts, setTopAccounts] = useState([]);
+    const [selectedReport, setSelectedReport] = useState(null);
 
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
-    const [message, setMessage] = useState("");
+    const [success, setSuccess] = useState("");
 
-    const [search, setSearch] = useState("");
     const [showCustomerForm, setShowCustomerForm] = useState(false);
     const [showAccountForm, setShowAccountForm] = useState(false);
+    const [showOtp, setShowOtp] = useState(false);
+    const [otpResult, setOtpResult] = useState(null);
+
+    const [customerSearch, setCustomerSearch] = useState("");
+    const [accountSearch, setAccountSearch] = useState("");
+    const [transactionSearch, setTransactionSearch] = useState("");
+
+    const [customerForm, setCustomerForm] = useState({
+        customerCode: "",
+        fullName: "",
+        email: "",
+        phone: "",
+        address: "",
+    });
+
+    const [accountForm, setAccountForm] = useState({
+        customerCode: "",
+        accountHolderName: "",
+        accountNumber: "",
+        accountType: "SAVINGS",
+        balance: "0",
+        status: "ACTIVE",
+    });
+
+    const [submitting, setSubmitting] = useState(false);
 
     async function loadDashboard() {
         setLoading(true);
         setError("");
 
         try {
-            const [customerData, accountData, failedData] = await Promise.all([
-                apiRequest(`${API}/customers`),
-                apiRequest(`${API}/accounts`),
-                apiRequest(`${API}/transactions/failed?limit=100`),
-            ]);
+            const [customerData, accountData, failedData] =
+                await Promise.all([
+                    apiRequest("/customers"),
+                    apiRequest("/accounts"),
+                    apiRequest("/transactions/failed?limit=100"),
+                ]);
 
-            setCustomers(customerData);
-            setAccounts(accountData);
-            setFailedTransactions(failedData);
+            setCustomers(
+                Array.isArray(customerData) ? customerData : []
+            );
 
-            setSelectedAccount((current) => {
-                if (current) return current;
-                return accountData.length ? accountData[0].accountNumber : "";
-            });
+            setAccounts(
+                Array.isArray(accountData) ? accountData : []
+            );
+
+            setFailedTransactions(
+                Array.isArray(failedData) ? failedData : []
+            );
         } catch (err) {
-            setError(err.message);
+            setError(err.message || "Unable to load dashboard.");
         } finally {
             setLoading(false);
         }
     }
 
-    async function loadTransactions(accountNumber) {
-        if (!accountNumber) {
-            setTransactions([]);
-            return;
-        }
-
-        setLoading(true);
+    async function loadTransactions() {
         setError("");
 
         try {
-            const data = await apiRequest(
-                `${API}/accounts/${encodeURIComponent(accountNumber)}/transactions`
+            const historyResults = await Promise.all(
+                accounts.map(async (account) => {
+                    try {
+                        const result = await apiRequest(
+                            `/accounts/${encodeURIComponent(
+                                account.accountNumber
+                            )}/transactions`
+                        );
+
+                        return Array.isArray(result) ? result : [];
+                    } catch (err) {
+                        console.error(
+                            "Transaction history unavailable:",
+                            account.accountNumber,
+                            err
+                        );
+
+                        return [];
+                    }
+                })
             );
-            setTransactions(data);
+
+            const allTransactions = historyResults.flat().filter(Boolean);
+
+            const uniqueTransactions = Array.from(
+                new Map(
+                    allTransactions.map((transaction) => [
+                        transaction.transactionId || transaction.id,
+                        transaction,
+                    ])
+                ).values()
+            );
+
+            uniqueTransactions.sort(
+                (a, b) =>
+                    new Date(b.transactionDate || 0) -
+                    new Date(a.transactionDate || 0)
+            );
+
+            setTransactions(uniqueTransactions);
         } catch (err) {
-            setError(err.message);
-        } finally {
-            setLoading(false);
+            setError(err.message || "Unable to load transactions.");
         }
     }
 
     async function loadReports() {
-        setLoading(true);
-        setError("");
-
         try {
-            const [dailyData, topData] = await Promise.all([
-                apiRequest(`${API}/reports/daily-summary`),
-                apiRequest(`${API}/reports/top-accounts`),
+            const [
+                topAccounts,
+                failedByReason,
+                dailySummary,
+                activeAccounts,
+            ] = await Promise.all([
+                apiRequest("/reports/top-accounts"),
+                apiRequest("/reports/failed-by-reason"),
+                apiRequest("/reports/daily-summary"),
+                apiRequest("/reports/active-accounts?minTransactions=10"),
             ]);
 
-            setDailyReports(dailyData);
-            setTopAccounts(topData);
+            setReports({
+                topAccounts: Array.isArray(topAccounts) ? topAccounts : [],
+                failedByReason: Array.isArray(failedByReason) ? failedByReason : [],
+                dailySummary: Array.isArray(dailySummary) ? dailySummary : [],
+                activeAccounts: Array.isArray(activeAccounts) ? activeAccounts : [],
+            });
         } catch (err) {
-            setError(err.message);
-        } finally {
-            setLoading(false);
+            setError(err.message || "Unable to load reports.");
         }
     }
 
@@ -134,92 +250,211 @@ function AdminDashboard({ onBack }) {
     }, []);
 
     useEffect(() => {
-        if (activeTab === "Transactions" && selectedAccount) {
-            loadTransactions(selectedAccount);
+        if (activeTab === "Transactions") {
+            loadTransactions();
         }
-    }, [activeTab, selectedAccount]);
 
-    useEffect(() => {
         if (activeTab === "Reports") {
             loadReports();
         }
-    }, [activeTab]);
+    }, [activeTab, accounts]);
 
-    async function createCustomer(event) {
+    function showMessage(message) {
+        setSuccess(message);
+        setError("");
+    }
+
+    async function handleCreateCustomer(event) {
         event.preventDefault();
-
-        const form = event.currentTarget;
-        const formData = new FormData(form);
-        const customer = Object.fromEntries(formData.entries());
+        setSubmitting(true);
+        setError("");
+        setSuccess("");
 
         try {
-            await apiRequest(`${API}/customers`, {
+            const payload = {
+                customerCode: customerForm.customerCode.trim() || null,
+                fullName: customerForm.fullName.trim(),
+                email: customerForm.email.trim(),
+                phone: customerForm.phone.trim(),
+                address: customerForm.address.trim(),
+            };
+
+            await apiRequest("/customers", {
                 method: "POST",
-                body: JSON.stringify(customer),
+                body: JSON.stringify(payload),
             });
 
-            setMessage("Customer registered successfully!");
             setShowCustomerForm(false);
-            form.reset();
-            await loadDashboard();
-        } catch (err) {
-            setError(err.message);
-        }
-    }
 
-    async function createAccount(event) {
-        event.preventDefault();
-
-        const form = event.currentTarget;
-        const formData = new FormData(form);
-        const account = Object.fromEntries(formData.entries());
-
-        account.balance = Number(account.balance);
-
-        try {
-            await apiRequest(`${API}/accounts`, {
-                method: "POST",
-                body: JSON.stringify(account),
+            setCustomerForm({
+                customerCode: "",
+                fullName: "",
+                email: "",
+                phone: "",
+                address: "",
             });
 
-            setMessage("Account created successfully!");
-            setShowAccountForm(false);
-            form.reset();
+            showMessage("Customer created successfully.");
             await loadDashboard();
         } catch (err) {
             setError(err.message);
+        } finally {
+            setSubmitting(false);
         }
     }
 
-    async function updateAccountStatus(accountNumber, status) {
+    async function handleCreateAccount(event) {
+        event.preventDefault();
+        setSubmitting(true);
+        setError("");
+        setSuccess("");
+
+        try {
+            const customer = customers.find(
+                (item) => item.customerCode === accountForm.customerCode
+            );
+
+            if (!customer) {
+                throw new Error("Please select a valid customer.");
+            }
+
+            const payload = {
+                customerCode: accountForm.customerCode,
+                customerId: customer.id,
+                accountHolderName: accountForm.accountHolderName.trim(),
+                accountNumber: accountForm.accountNumber.trim(),
+                accountType: accountForm.accountType,
+                balance: Number(accountForm.balance),
+                status: accountForm.status,
+            };
+
+            await apiRequest("/accounts", {
+                method: "POST",
+                body: JSON.stringify(payload),
+            });
+
+            setShowAccountForm(false);
+
+            setAccountForm({
+                customerCode: "",
+                accountHolderName: "",
+                accountNumber: "",
+                accountType: "SAVINGS",
+                balance: "0",
+                status: "ACTIVE",
+            });
+
+            showMessage("Account created successfully.");
+            await loadDashboard();
+        } catch (err) {
+            setError(err.message);
+        } finally {
+            setSubmitting(false);
+        }
+    }
+
+    async function handleStatusChange(accountNumber, status) {
+        setError("");
+        setSuccess("");
+
         try {
             await apiRequest(
-                `${API}/accounts/${encodeURIComponent(accountNumber)}/status`,
+                `/accounts/${encodeURIComponent(accountNumber)}/status`,
                 {
                     method: "PATCH",
                     body: JSON.stringify({ status }),
                 }
             );
 
-            setMessage("Account status updated!");
+            showMessage("Account status updated.");
             await loadDashboard();
         } catch (err) {
             setError(err.message);
         }
     }
 
+    async function handleGenerateOtp(customerCode) {
+        setError("");
+        setSuccess("");
+        setOtpResult(null);
+
+        try {
+            const result = await apiRequest(
+                `/admin/customer-logins/${encodeURIComponent(customerCode)}`,
+                { method: "POST" }
+            );
+
+            setOtpResult(result);
+            setShowOtp(true);
+        } catch (err) {
+            setError(err.message);
+        }
+    }
+
     const filteredCustomers = customers.filter((customer) => {
-        const text = search.toLowerCase();
+        const search = customerSearch.toLowerCase();
 
         return (
-            customer.fullName?.toLowerCase().includes(text) ||
-            customer.customerCode?.toLowerCase().includes(text) ||
-            customer.email?.toLowerCase().includes(text)
+            String(customer.fullName || "").toLowerCase().includes(search) ||
+            String(customer.customerCode || "").toLowerCase().includes(search) ||
+            String(customer.email || "").toLowerCase().includes(search) ||
+            String(customer.phone || "").toLowerCase().includes(search)
         );
     });
 
+    const filteredAccounts = accounts.filter((account) => {
+        const search = accountSearch.toLowerCase();
+
+        return (
+            String(account.accountNumber || "").toLowerCase().includes(search) ||
+            String(account.accountHolderName || "").toLowerCase().includes(search) ||
+            String(account.customerCode || "").toLowerCase().includes(search) ||
+            String(account.accountType || "").toLowerCase().includes(search) ||
+            String(account.status || "").toLowerCase().includes(search)
+        );
+    });
+
+    const filteredTransactions = transactions.filter((transaction) => {
+        const search = transactionSearch.toLowerCase();
+
+        return (
+            String(transaction.transactionId || "").toLowerCase().includes(search) ||
+            String(transaction.accountNumber || "").toLowerCase().includes(search) ||
+            String(transaction.targetAccountNumber || "").toLowerCase().includes(search) ||
+            String(transaction.transactionType || "").toLowerCase().includes(search) ||
+            String(transaction.status || "").toLowerCase().includes(search)
+        );
+    });
+
+    /*
+     * Group failed transaction records by errorCategory only.
+     * Individual account numbers and transaction IDs in failureReason
+     * will no longer create separate rows.
+     */
+    const failedReasonGroups = Object.values(
+        failedTransactions.reduce((groups, transaction) => {
+            const { category } = getFailureDetails(transaction);
+
+            if (!groups[category]) {
+                groups[category] = {
+                    category,
+                    label: failureLabels[category] || category,
+                    count: 0,
+                };
+            }
+
+            groups[category].count += Number(
+                transaction.failureCount ||
+                transaction.failure_count ||
+                1
+            );
+
+            return groups;
+        }, {})
+    ).sort((a, b) => b.count - a.count);
+
     const totalBalance = accounts.reduce(
-        (sum, account) => sum + Number(account.balance || 0),
+        (total, account) => total + Number(account.balance || 0),
         0
     );
 
@@ -232,187 +467,186 @@ function AdminDashboard({ onBack }) {
         "Reports",
     ];
 
+    const reportCards = [
+        {
+            key: "topAccounts",
+            title: "Top 10 Accounts",
+            description: "Accounts ranked by transaction volume.",
+            icon: "🏦",
+            data: reports.topAccounts,
+        },
+        {
+            key: "failedByReason",
+            title: "Failed Transactions",
+            description: "Failed transactions grouped by reason.",
+            icon: "⚠️",
+            data: reports.failedByReason,
+        },
+        {
+            key: "dailySummary",
+            title: "Daily Transaction Summary",
+            description: "Daily transaction totals and activity.",
+            icon: "📊",
+            data: reports.dailySummary,
+        },
+        {
+            key: "activeAccounts",
+            title: "High Activity Accounts",
+            description: "Accounts with more than 10 transactions.",
+            icon: "📈",
+            data: reports.activeAccounts,
+        },
+        {
+            key: "customerHistory",
+            title: "Customer Transaction History",
+            description: "Complete transaction history by customer or account.",
+            icon: "🧾",
+            data: transactions,
+        },
+    ];
+
+    if (loading) {
+        return (
+            <div className="admin-layout">
+                <main className="admin-main">
+                    <p className="loading-text">Loading admin dashboard...</p>
+                </main>
+            </div>
+        );
+    }
+
     return (
         <div className="admin-layout">
-
-            {/* Sidebar */}
             <aside className="admin-sidebar">
-
                 <div className="admin-brand">
-                    <span className="admin-brand-icon">B</span>
-                    <div>
-                        <h2>Banking System</h2>
-                        <p>Administration</p>
-                    </div>
+                    <div className="admin-brand-icon">B</div>
+                    <h2>Banking System</h2>
                 </div>
 
-                <p className="sidebar-heading">MAIN MENU</p>
+                <p className="sidebar-heading">ADMIN MENU</p>
 
-                <div className="admin-navigation">
-                    {navigation.map((item, index) => (
+                <nav className="admin-navigation">
+                    {navigation.map((item) => (
                         <button
                             key={item}
                             className={activeTab === item ? "active-nav" : ""}
                             onClick={() => {
                                 setActiveTab(item);
                                 setError("");
-                                setMessage("");
+                                setSuccess("");
+                                setSelectedReport(null);
                             }}
                         >
-                            <span>{["⌂", "♙", "▣", "⇄", "⚠", "▤"][index]}</span>
                             {item}
                         </button>
                     ))}
+                </nav>
+
+                <div className="sidebar-footer">
+                    <button className="back-home-button" onClick={onBack}>
+                        Logout
+                    </button>
                 </div>
-
-                <button className="back-home-button" onClick={onBack}>
-                    ← Back to Home
-                </button>
-
-                <p className="sidebar-footer">Banking System © 2026</p>
-
             </aside>
 
-            {/* Main content */}
             <main className="admin-main">
-
                 <header className="admin-header">
                     <div>
+                        <p className="admin-label">ADMIN PANEL</p>
                         <h1>{activeTab}</h1>
-                        <p>Welcome to your banking administration panel.</p>
                     </div>
 
                     <div className="admin-header-actions">
-                        <span className="admin-label">ADMIN</span>
-                        <button
-                            className="refresh-button"
-                            onClick={() => {
-                                setMessage("");
-                                if (activeTab === "Reports") {
-                                    loadReports();
-                                } else {
-                                    loadDashboard();
-                                }
-                            }}
-                        >
-                            ↻ Refresh
+                        <button className="refresh-button" onClick={loadDashboard}>
+                            Refresh
                         </button>
                     </div>
                 </header>
 
                 {error && (
-                    <div className="admin-alert error-alert">
-                        {error}
-                        <button onClick={() => setError("")}>×</button>
-                    </div>
+                    <div className="admin-alert error-alert">{error}</div>
                 )}
 
-                {message && (
-                    <div className="admin-alert success-alert">
-                        {message}
-                        <button onClick={() => setMessage("")}>×</button>
-                    </div>
+                {success && (
+                    <div className="admin-alert success-alert">{success}</div>
                 )}
 
-                {loading && (
-                    <p className="loading-text">Loading banking data...</p>
-                )}
-
-                {/* Overview */}
                 {activeTab === "Overview" && (
-                    <section>
-
-                        <div className="admin-stats">
-
+                    <>
+                        <section className="admin-stats">
                             <div className="admin-stat-card">
-                                <p>Total Customers</p>
+                                <h3>Total Customers</h3>
                                 <h2>{customers.length}</h2>
-                                <span>Registered customers</span>
                             </div>
-
                             <div className="admin-stat-card">
-                                <p>Total Accounts</p>
+                                <h3>Total Accounts</h3>
                                 <h2>{accounts.length}</h2>
-                                <span>Bank accounts</span>
                             </div>
-
                             <div className="admin-stat-card">
-                                <p>Total Balance</p>
+                                <h3>Total Balance</h3>
                                 <h2>{formatMoney(totalBalance)}</h2>
-                                <span>Combined account balance</span>
                             </div>
-
                             <div className="admin-stat-card">
-                                <p>Failed Transactions</p>
+                                <h3>Transactions Loaded</h3>
+                                <h2>{transactions.length}</h2>
+                            </div>
+                            <div className="admin-stat-card">
+                                <h3>Failed Transactions</h3>
                                 <h2>{failedTransactions.length}</h2>
-                                <span>Latest 100 failure records</span>
                             </div>
+                        </section>
 
-                        </div>
-
-                        <div className="admin-panel">
+                        <section className="admin-panel">
                             <div className="panel-heading">
-                                <div>
-                                    <h2>Quick Actions</h2>
-                                    <p>Manage your banking operations.</p>
-                                </div>
+                                <h2>Quick Actions</h2>
                             </div>
-
                             <div className="quick-actions">
                                 <button onClick={() => setShowCustomerForm(true)}>
-                                    + Register Customer
+                                    Create Customer
                                 </button>
-
                                 <button onClick={() => setShowAccountForm(true)}>
-                                    + Create Account
+                                    Create Account
                                 </button>
-
-                                <button onClick={() => setActiveTab("Transactions")}>
-                                    View Transactions →
+                                <button onClick={() => setActiveTab("Customers")}>
+                                    View Customers
                                 </button>
-
                                 <button onClick={() => setActiveTab("Reports")}>
-                                    View Reports →
+                                    View Reports
                                 </button>
                             </div>
-                        </div>
+                        </section>
 
-                        <div className="admin-panel">
+                        <section className="admin-panel">
                             <div className="panel-heading">
-                                <h2>Recent Accounts</h2>
-                                <button onClick={() => setActiveTab("Accounts")}>
-                                    View All →
+                                <h2>Recent Transactions</h2>
+                                <button onClick={() => setActiveTab("Transactions")}>
+                                    View All
                                 </button>
                             </div>
-
-                            <AccountTable
-                                accounts={accounts.slice(0, 5)}
-                            />
-                        </div>
-
-                    </section>
+                            <TransactionTable transactions={transactions.slice(0, 5)} />
+                            {transactions.length === 0 && (
+                                <p className="empty-hint">
+                                    Open Transactions to load transaction history.
+                                </p>
+                            )}
+                        </section>
+                    </>
                 )}
 
-                {/* Customers */}
                 {activeTab === "Customers" && (
                     <section className="admin-panel">
-
                         <div className="panel-heading">
-                            <div>
-                                <h2>Customer Management</h2>
-                                <p>{customers.length} registered customers</p>
-                            </div>
-
+                            <h2>All Customers</h2>
                             <button onClick={() => setShowCustomerForm(true)}>
-                                + Add Customer
+                                + Create Customer
                             </button>
                         </div>
 
                         <input
                             className="admin-search"
-                            placeholder="Search by name, customer code or email..."
-                            value={search}
-                            onChange={(e) => setSearch(e.target.value)}
+                            placeholder="Search by name, code, email or phone..."
+                            value={customerSearch}
+                            onChange={(e) => setCustomerSearch(e.target.value)}
                         />
 
                         <div className="table-wrapper">
@@ -423,11 +657,11 @@ function AdminDashboard({ onBack }) {
                                     <th>Full Name</th>
                                     <th>Email</th>
                                     <th>Phone</th>
-                                    <th>Address</th>
                                     <th>Status</th>
+                                    <th>Created At</th>
+                                    <th>Action</th>
                                 </tr>
                                 </thead>
-
                                 <tbody>
                                 {filteredCustomers.map((customer) => (
                                     <tr key={customer.id}>
@@ -435,96 +669,81 @@ function AdminDashboard({ onBack }) {
                                         <td>{customer.fullName}</td>
                                         <td>{customer.email}</td>
                                         <td>{customer.phone}</td>
-                                        <td>{customer.address || "-"}</td>
+                                        <td><StatusBadge status={customer.status} /></td>
+                                        <td>{formatDate(customer.createdAt)}</td>
                                         <td>
-                        <span className="status-badge">
-                          {customer.status}
-                        </span>
+                                            <button
+                                                className="generate-otp-button"
+                                                type="button"
+                                                onClick={() => handleGenerateOtp(customer.customerCode)}
+                                            >
+                                                Generate OTP
+                                            </button>
                                         </td>
                                     </tr>
                                 ))}
-
                                 {filteredCustomers.length === 0 && (
-                                    <tr>
-                                        <td colSpan="6">No customers found.</td>
-                                    </tr>
+                                    <tr><td colSpan="7">No customers found.</td></tr>
                                 )}
                                 </tbody>
                             </table>
                         </div>
-
                     </section>
                 )}
 
-                {/* Accounts */}
                 {activeTab === "Accounts" && (
                     <section className="admin-panel">
-
                         <div className="panel-heading">
-                            <div>
-                                <h2>Account Management</h2>
-                                <p>View and manage all bank accounts.</p>
-                            </div>
-
-                            <button onClick={() => setShowAccountForm(true)}>
+                            <h2>All Accounts</h2>
+                            <button
+                                onClick={() => setShowAccountForm(true)}
+                                disabled={customers.length === 0}
+                            >
                                 + Create Account
                             </button>
                         </div>
 
-                        <AccountTable
-                            accounts={accounts}
-                            showStatusControl={true}
-                            onStatusChange={updateAccountStatus}
+                        <input
+                            className="admin-search"
+                            placeholder="Search accounts..."
+                            value={accountSearch}
+                            onChange={(e) => setAccountSearch(e.target.value)}
                         />
 
+                        <AccountTable
+                            accounts={filteredAccounts}
+                            onStatusChange={handleStatusChange}
+                        />
                     </section>
                 )}
 
-                {/* Transactions */}
                 {activeTab === "Transactions" && (
                     <section className="admin-panel">
-
                         <div className="panel-heading">
-                            <div>
-                                <h2>Transaction History</h2>
-                                <p>Select an account to see its transactions.</p>
-                            </div>
+                            <h2>Transaction History</h2>
+                            <span>{transactions.length} loaded</span>
                         </div>
 
-                        <label className="admin-field-label">
-                            Select Account
-                        </label>
+                        <input
+                            className="admin-search"
+                            placeholder="Search transaction ID, account or type..."
+                            value={transactionSearch}
+                            onChange={(e) => setTransactionSearch(e.target.value)}
+                        />
 
-                        <select
-                            className="admin-select"
-                            value={selectedAccount}
-                            onChange={(e) => setSelectedAccount(e.target.value)}
-                        >
-                            <option value="">Choose an account</option>
-
-                            {accounts.map((account) => (
-                                <option
-                                    key={account.id}
-                                    value={account.accountNumber}
-                                >
-                                    {account.accountNumber} - {account.accountHolderName}
-                                </option>
-                            ))}
-                        </select>
-
-                        <TransactionTable transactions={transactions} />
-
+                        <TransactionTable transactions={filteredTransactions} />
                     </section>
                 )}
 
-                {/* Failed Transactions */}
                 {activeTab === "Failed Transactions" && (
                     <section className="admin-panel">
-
                         <div className="panel-heading">
                             <div>
-                                <h2>Failed Transactions</h2>
-                                <p>Latest failed and rejected transaction records.</p>
+                                <h2>Failed Transactions by Category</h2>
+                                <p>
+                                    {failedTransactions.length} failed transaction records
+                                    grouped by error category
+                                </p>
                             </div>
                         </div>
 
@@ -532,231 +751,358 @@ function AdminDashboard({ onBack }) {
                             <table>
                                 <thead>
                                 <tr>
-                                    <th>Transaction ID</th>
-                                    <th>Account</th>
-                                    <th>Type</th>
-                                    <th>Amount</th>
-                                    <th>Status</th>
-                                    <th>Reason</th>
-                                    <th>Date</th>
+                                    <th>Error Category</th>
+                                    <th>Description</th>
+                                    <th>Total Failures</th>
                                 </tr>
                                 </thead>
-
                                 <tbody>
-                                {failedTransactions.map((txn) => (
-                                    <tr key={txn.id}>
-                                        <td>{txn.transactionId}</td>
-                                        <td>{txn.accountNumber}</td>
-                                        <td>{txn.transactionType}</td>
-                                        <td>{formatMoney(txn.amount)}</td>
+                                {failedReasonGroups.map((group) => (
+                                    <tr key={group.category}>
                                         <td>
-                        <span className="status-badge failed">
-                          {txn.status}
-                        </span>
+                                            <strong>{group.category}</strong>
                                         </td>
-                                        <td>{txn.failureReason || "-"}</td>
-                                        <td>{formatDate(txn.failedAt)}</td>
+                                        <td>{group.label}</td>
+                                        <td>
+                                                <span className="status-badge failed">
+                                                    {group.count}
+                                                </span>
+                                        </td>
                                     </tr>
                                 ))}
 
-                                {failedTransactions.length === 0 && (
+                                {failedReasonGroups.length === 0 && (
                                     <tr>
-                                        <td colSpan="7">No failed transactions found.</td>
+                                        <td colSpan="3">
+                                            No failed transactions found.
+                                        </td>
                                     </tr>
                                 )}
                                 </tbody>
                             </table>
                         </div>
-
                     </section>
                 )}
 
-                {/* Reports */}
                 {activeTab === "Reports" && (
-                    <section>
-
-                        <div className="admin-panel">
-                            <div className="panel-heading">
-                                <div>
-                                    <h2>Daily Transaction Summary</h2>
-                                    <p>Successful transaction totals grouped by day and type.</p>
-                                </div>
-                            </div>
-
-                            <div className="table-wrapper">
-                                <table>
-                                    <thead>
-                                    <tr>
-                                        <th>Date</th>
-                                        <th>Transaction Type</th>
-                                        <th>Count</th>
-                                        <th>Total Amount</th>
-                                        <th>Average Amount</th>
-                                    </tr>
-                                    </thead>
-
-                                    <tbody>
-                                    {dailyReports.map((report, index) => (
-                                        <tr key={index}>
-                                            <td>{report.transaction_day}</td>
-                                            <td>{report.transaction_type}</td>
-                                            <td>{report.transaction_count}</td>
-                                            <td>{formatMoney(report.total_amount)}</td>
-                                            <td>{formatMoney(report.avg_amount)}</td>
-                                        </tr>
-                                    ))}
-
-                                    {dailyReports.length === 0 && (
-                                        <tr>
-                                            <td colSpan="5">No report data available.</td>
-                                        </tr>
-                                    )}
-                                    </tbody>
-                                </table>
-                            </div>
+                    <section className="reports-section">
+                        <div className="reports-intro">
+                            <h2>Reports & Analytics</h2>
+                            <p>Explore banking transaction reports and customer activity.</p>
                         </div>
 
-                        <div className="admin-panel">
-                            <div className="panel-heading">
-                                <div>
-                                    <h2>Top 10 Accounts</h2>
-                                    <p>Accounts ranked by transaction volume.</p>
-                                </div>
-                            </div>
-
-                            <div className="table-wrapper">
-                                <table>
-                                    <thead>
-                                    <tr>
-                                        <th>Account Number</th>
-                                        <th>Account Holder</th>
-                                        <th>Transactions</th>
-                                        <th>Successful Volume</th>
-                                        <th>Status</th>
-                                    </tr>
-                                    </thead>
-
-                                    <tbody>
-                                    {topAccounts.map((account, index) => (
-                                        <tr key={index}>
-                                            <td>{account.account_number}</td>
-                                            <td>{account.account_holder_name}</td>
-                                            <td>{account.total_transactions}</td>
-                                            <td>{formatMoney(account.total_successful_volume)}</td>
-                                            <td>{account.account_status}</td>
-                                        </tr>
-                                    ))}
-
-                                    {topAccounts.length === 0 && (
-                                        <tr>
-                                            <td colSpan="5">No report data available.</td>
-                                        </tr>
-                                    )}
-                                    </tbody>
-                                </table>
-                            </div>
+                        <div className="reports-grid">
+                            {reportCards.map((report) => (
+                                <button
+                                    type="button"
+                                    className="report-card"
+                                    key={report.key}
+                                    onClick={() => {
+                                        if (report.key === "customerHistory") {
+                                            setActiveTab("Transactions");
+                                            return;
+                                        }
+                                        setSelectedReport(report);
+                                    }}
+                                >
+                                    <span className="report-icon">{report.icon}</span>
+                                    <h3>{report.title}</h3>
+                                    <p>{report.description}</p>
+                                    <span className="report-card-action">
+                                        View Report →
+                                    </span>
+                                </button>
+                            ))}
                         </div>
-
                     </section>
                 )}
-
             </main>
 
-            {/* Register Customer Form */}
+            {selectedReport && (
+                <div
+                    className="report-detail-overlay"
+                    onMouseDown={(event) => {
+                        if (event.target === event.currentTarget) {
+                            setSelectedReport(null);
+                        }
+                    }}
+                >
+                    <section
+                        className="report-detail-modal"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="report-modal-title"
+                    >
+                        <div className="report-detail-header">
+                            <div>
+                                <span className="report-modal-eyebrow">
+                                    BANKING ANALYTICS
+                                </span>
+                                <h2 id="report-modal-title">{selectedReport.title}</h2>
+                                <p>{selectedReport.description}</p>
+                            </div>
+
+                            <button
+                                type="button"
+                                aria-label="Close report"
+                                onClick={() => setSelectedReport(null)}
+                            >
+                                ×
+                            </button>
+                        </div>
+
+                        <ReportTable rows={selectedReport.data} />
+
+                        <button
+                            type="button"
+                            className="report-close-button"
+                            onClick={() => setSelectedReport(null)}
+                        >
+                            Back to Reports
+                        </button>
+                    </section>
+                </div>
+            )}
+
             {showCustomerForm && (
-                <div className="modal-backdrop">
-                    <form className="admin-modal" onSubmit={createCustomer}>
-
+                <div
+                    className="modal-backdrop"
+                    onMouseDown={(e) => {
+                        if (e.target === e.currentTarget) setShowCustomerForm(false);
+                    }}
+                >
+                    <div className="admin-modal">
                         <div className="modal-heading">
-                            <h2>Register New Customer</h2>
-                            <button type="button" onClick={() => setShowCustomerForm(false)}>
-                                ×
-                            </button>
+                            <h2>Create Customer</h2>
+                            <button type="button" onClick={() => setShowCustomerForm(false)}>×</button>
                         </div>
 
-                        <label>Customer Code (Optional)</label>
-                        <input name="customerCode" placeholder="Auto-generated if empty" />
+                        <form onSubmit={handleCreateCustomer}>
+                            <label className="admin-field-label">Customer Code (optional)</label>
+                            <input
+                                className="admin-search"
+                                value={customerForm.customerCode}
+                                onChange={(e) => setCustomerForm({ ...customerForm, customerCode: e.target.value })}
+                            />
 
-                        <label>Full Name</label>
-                        <input name="fullName" required placeholder="Enter full name" />
+                            <label className="admin-field-label">Full Name *</label>
+                            <input
+                                className="admin-search"
+                                required
+                                value={customerForm.fullName}
+                                onChange={(e) => setCustomerForm({ ...customerForm, fullName: e.target.value })}
+                            />
 
-                        <label>Email</label>
-                        <input name="email" type="email" required placeholder="Enter email" />
+                            <label className="admin-field-label">Email *</label>
+                            <input
+                                className="admin-search"
+                                type="email"
+                                required
+                                value={customerForm.email}
+                                onChange={(e) => setCustomerForm({ ...customerForm, email: e.target.value })}
+                            />
 
-                        <label>Phone</label>
-                        <input name="phone" required placeholder="Enter phone number" />
+                            <label className="admin-field-label">Phone *</label>
+                            <input
+                                className="admin-search"
+                                required
+                                value={customerForm.phone}
+                                onChange={(e) => setCustomerForm({ ...customerForm, phone: e.target.value })}
+                            />
 
-                        <label>Address</label>
-                        <input name="address" placeholder="Enter address" />
+                            <label className="admin-field-label">Address</label>
+                            <input
+                                className="admin-search"
+                                value={customerForm.address}
+                                onChange={(e) => setCustomerForm({ ...customerForm, address: e.target.value })}
+                            />
 
-                        <button type="submit">Register Customer</button>
-
-                    </form>
+                            <button type="submit" disabled={submitting}>
+                                {submitting ? "Creating..." : "Create Customer"}
+                            </button>
+                        </form>
+                    </div>
                 </div>
             )}
 
-            {/* Create Account Form */}
             {showAccountForm && (
-                <div className="modal-backdrop">
-                    <form className="admin-modal" onSubmit={createAccount}>
-
+                <div
+                    className="modal-backdrop"
+                    onMouseDown={(e) => {
+                        if (e.target === e.currentTarget) setShowAccountForm(false);
+                    }}
+                >
+                    <div className="admin-modal">
                         <div className="modal-heading">
-                            <h2>Create New Account</h2>
-                            <button type="button" onClick={() => setShowAccountForm(false)}>
+                            <h2>Create Account</h2>
+                            <button type="button" onClick={() => setShowAccountForm(false)}>×</button>
+                        </div>
+
+                        <form onSubmit={handleCreateAccount}>
+                            <label className="admin-field-label">Select Customer *</label>
+                            <select
+                                className="admin-select"
+                                required
+                                value={accountForm.customerCode}
+                                onChange={(e) => {
+                                    const selected = customers.find(
+                                        (c) => c.customerCode === e.target.value
+                                    );
+                                    setAccountForm({
+                                        ...accountForm,
+                                        customerCode: e.target.value,
+                                        accountHolderName: selected?.fullName || "",
+                                    });
+                                }}
+                            >
+                                <option value="">Select customer</option>
+                                {customers.map((customer) => (
+                                    <option key={customer.id} value={customer.customerCode}>
+                                        {customer.fullName} ({customer.customerCode})
+                                    </option>
+                                ))}
+                            </select>
+
+                            <label className="admin-field-label">Account Holder Name *</label>
+                            <input
+                                className="admin-search"
+                                required
+                                value={accountForm.accountHolderName}
+                                onChange={(e) => setAccountForm({ ...accountForm, accountHolderName: e.target.value })}
+                            />
+
+                            <label className="admin-field-label">Account Number *</label>
+                            <input
+                                className="admin-search"
+                                required
+                                minLength="6"
+                                maxLength="18"
+                                pattern="[0-9]+"
+                                value={accountForm.accountNumber}
+                                onChange={(e) => setAccountForm({ ...accountForm, accountNumber: e.target.value })}
+                            />
+
+                            <label className="admin-field-label">Account Type</label>
+                            <select
+                                className="admin-select"
+                                value={accountForm.accountType}
+                                onChange={(e) => setAccountForm({ ...accountForm, accountType: e.target.value })}
+                            >
+                                <option value="SAVINGS">SAVINGS</option>
+                                <option value="CURRENT">CURRENT</option>
+                            </select>
+
+                            <label className="admin-field-label">Initial Balance *</label>
+                            <input
+                                className="admin-search"
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                required
+                                value={accountForm.balance}
+                                onChange={(e) => setAccountForm({ ...accountForm, balance: e.target.value })}
+                            />
+
+                            <label className="admin-field-label">Status</label>
+                            <select
+                                className="admin-select"
+                                value={accountForm.status}
+                                onChange={(e) => setAccountForm({ ...accountForm, status: e.target.value })}
+                            >
+                                <option value="ACTIVE">ACTIVE</option>
+                                <option value="INACTIVE">INACTIVE</option>
+                                <option value="FROZEN">FROZEN</option>
+                                <option value="CLOSED">CLOSED</option>
+                            </select>
+
+                            <button type="submit" disabled={submitting}>
+                                {submitting ? "Creating..." : "Create Account"}
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {showOtp && otpResult && (
+                <div
+                    className="modal-backdrop otp-modal-backdrop"
+                    onMouseDown={(event) => {
+                        if (event.target === event.currentTarget) setShowOtp(false);
+                    }}
+                >
+                    <section
+                        className="admin-modal otp-modal"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="otp-modal-title"
+                    >
+                        <div className="otp-modal-icon">✓</div>
+
+                        <div className="modal-heading otp-modal-heading">
+                            <div>
+                                <p className="otp-eyebrow">CUSTOMER ACCESS</p>
+                                <h2 id="otp-modal-title">Login created successfully</h2>
+                                <p className="otp-modal-subtitle">
+                                    Activation details generated.
+                                </p>
+                            </div>
+
+                            <button
+                                type="button"
+                                className="otp-modal-close"
+                                aria-label="Close OTP modal"
+                                onClick={() => setShowOtp(false)}
+                            >
                                 ×
                             </button>
                         </div>
 
-                        <label>Select Customer</label>
-                        <select name="customerCode" required defaultValue="">
-                            <option value="" disabled>Choose customer</option>
-                            {customers.map((customer) => (
-                                <option key={customer.id} value={customer.customerCode}>
-                                    {customer.fullName} ({customer.customerCode})
-                                </option>
-                            ))}
-                        </select>
+                        <div className="otp-details">
+                            <div className="otp-detail-row">
+                                <span>Customer Code</span>
+                                <strong>{otpResult.customerCode || "—"}</strong>
+                            </div>
 
-                        <label>Account Holder Name</label>
-                        <input name="accountHolderName" required placeholder="Account holder name" />
+                            <div className="otp-detail-row">
+                                <span>Username</span>
+                                <strong>{otpResult.username || "—"}</strong>
+                            </div>
 
-                        <label>Account Number</label>
-                        <input
-                            name="accountNumber"
-                            required
-                            minLength="6"
-                            maxLength="18"
-                            pattern="[0-9]+"
-                            placeholder="6 to 18 digit number"
-                        />
+                            <div className="otp-detail-row">
+                                <span>Role</span>
+                                <strong>{otpResult.role || "CUSTOMER"}</strong>
+                            </div>
 
-                        <label>Account Type</label>
-                        <select name="accountType" defaultValue="SAVINGS">
-                            <option value="SAVINGS">Savings</option>
-                            <option value="CURRENT">Current</option>
-                        </select>
+                            <div className="otp-code-panel">
+                                <span>Activation OTP</span>
+                                <strong className="otp-code">
+                                    {otpResult.activationOtp || otpResult.otp || "Not returned"}
+                                </strong>
+                                <small>
+                                    Use this code to activate customer access.
+                                </small>
+                            </div>
+                        </div>
 
-                        <label>Opening Balance</label>
-                        <input
-                            name="balance"
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            required
-                            placeholder="Enter opening balance"
-                        />
+                        {otpResult.message && (
+                            <p className="otp-result-message">{otpResult.message}</p>
+                        )}
 
-                        <button type="submit">Create Account</button>
-
-                    </form>
+                        <button
+                            type="button"
+                            className="otp-modal-done"
+                            onClick={() => setShowOtp(false)}
+                        >
+                            Done
+                        </button>
+                    </section>
                 </div>
             )}
-
         </div>
     );
 }
 
-function AccountTable({ accounts, showStatusControl, onStatusChange }) {
+function AccountTable({ accounts = [], onStatusChange }) {
     return (
         <div className="table-wrapper">
             <table>
@@ -768,42 +1114,34 @@ function AccountTable({ accounts, showStatusControl, onStatusChange }) {
                     <th>Account Type</th>
                     <th>Balance</th>
                     <th>Status</th>
+                    <th>Update Status</th>
                 </tr>
                 </thead>
-
                 <tbody>
                 {accounts.map((account) => (
                     <tr key={account.id}>
                         <td>{account.accountNumber}</td>
                         <td>{account.accountHolderName}</td>
-                        <td>{account.customerCode || "-"}</td>
+                        <td>{account.customerCode}</td>
                         <td>{account.accountType}</td>
                         <td>{formatMoney(account.balance)}</td>
+                        <td><StatusBadge status={account.status} /></td>
                         <td>
-                            {showStatusControl ? (
-                                <select
-                                    className="status-select"
-                                    value={account.status}
-                                    onChange={(e) =>
-                                        onStatusChange(account.accountNumber, e.target.value)
-                                    }
-                                >
-                                    <option value="ACTIVE">ACTIVE</option>
-                                    <option value="INACTIVE">INACTIVE</option>
-                                    <option value="FROZEN">FROZEN</option>
-                                    <option value="CLOSED">CLOSED</option>
-                                </select>
-                            ) : (
-                                <span className="status-badge">{account.status}</span>
-                            )}
+                            <select
+                                className="status-select"
+                                value={account.status}
+                                onChange={(e) => onStatusChange(account.accountNumber, e.target.value)}
+                            >
+                                <option value="ACTIVE">ACTIVE</option>
+                                <option value="INACTIVE">INACTIVE</option>
+                                <option value="FROZEN">FROZEN</option>
+                                <option value="CLOSED">CLOSED</option>
+                            </select>
                         </td>
                     </tr>
                 ))}
-
                 {accounts.length === 0 && (
-                    <tr>
-                        <td colSpan="6">No accounts found.</td>
-                    </tr>
+                    <tr><td colSpan="7">No accounts found.</td></tr>
                 )}
                 </tbody>
             </table>
@@ -811,7 +1149,7 @@ function AccountTable({ accounts, showStatusControl, onStatusChange }) {
     );
 }
 
-function TransactionTable({ transactions }) {
+function TransactionTable({ transactions = [] }) {
     return (
         <div className="table-wrapper">
             <table>
@@ -819,38 +1157,70 @@ function TransactionTable({ transactions }) {
                 <tr>
                     <th>Transaction ID</th>
                     <th>Type</th>
-                    <th>Amount</th>
+                    <th>Account</th>
                     <th>Target Account</th>
+                    <th>Amount</th>
                     <th>Status</th>
                     <th>Balance After</th>
                     <th>Date</th>
                 </tr>
                 </thead>
-
                 <tbody>
-                {transactions.map((txn) => (
-                    <tr key={txn.id}>
-                        <td>{txn.transactionId}</td>
-                        <td>{txn.transactionType}</td>
-                        <td>{formatMoney(txn.amount)}</td>
-                        <td>{txn.targetAccountNumber || "-"}</td>
-                        <td>
-                <span className={`status-badge ${txn.status?.toLowerCase()}`}>
-                  {txn.status}
-                </span>
-                        </td>
-                        <td>{formatMoney(txn.balanceAfter)}</td>
-                        <td>{formatDate(txn.transactionDate)}</td>
+                {transactions.map((transaction) => (
+                    <tr key={transaction.transactionId || transaction.id}>
+                        <td>{transaction.transactionId || transaction.id}</td>
+                        <td>{transaction.transactionType}</td>
+                        <td>{transaction.accountNumber}</td>
+                        <td>{transaction.targetAccountNumber || "N/A"}</td>
+                        <td>{formatMoney(transaction.amount)}</td>
+                        <td><StatusBadge status={transaction.status} /></td>
+                        <td>{formatMoney(transaction.balanceAfter)}</td>
+                        <td>{formatDate(transaction.transactionDate)}</td>
                     </tr>
                 ))}
-
                 {transactions.length === 0 && (
-                    <tr>
-                        <td colSpan="7">No transactions found for this account.</td>
-                    </tr>
+                    <tr><td colSpan="8">No transactions found.</td></tr>
                 )}
                 </tbody>
             </table>
+        </div>
+    );
+}
+
+function ReportTable({ rows = [] }) {
+    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+
+    return (
+        <div className="report-table-panel">
+            <div className="table-wrapper report-table-wrapper">
+                <table>
+                    <thead>
+                    <tr>
+                        {columns.map((column) => (
+                            <th key={column}>{column}</th>
+                        ))}
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {rows.map((row, index) => (
+                        <tr key={index}>
+                            {columns.map((column) => (
+                                <td key={column}>
+                                    {row[column] == null ? "N/A" : String(row[column])}
+                                </td>
+                            ))}
+                        </tr>
+                    ))}
+                    {rows.length === 0 && (
+                        <tr>
+                            <td colSpan={Math.max(columns.length, 1)}>
+                                No report data available.
+                            </td>
+                        </tr>
+                    )}
+                    </tbody>
+                </table>
+            </div>
         </div>
     );
 }

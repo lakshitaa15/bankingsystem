@@ -3,6 +3,7 @@ package com.banking.bankingsystem.entity;
 
 import com.banking.bankingsystem.entity.enums.UserRole;
 import jakarta.persistence.*;
+import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "bank_users")
@@ -28,6 +29,18 @@ public class BankUser {
 
     @Column(nullable = false)
     private boolean enabled = true;
+
+    @Column(nullable = false)
+    private boolean activated = true;
+
+    @Column(name = "activation_otp_hash")
+    private String activationOtpHash;
+
+    @Column(name = "activation_otp_expires_at")
+    private LocalDateTime activationOtpExpiresAt;
+
+    @Column(name = "activation_otp_attempts", nullable = false)
+    private int activationOtpAttempts = 0;
 
     public BankUser() {
     }
@@ -78,5 +91,37 @@ public class BankUser {
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public boolean isActivated() {
+        return activated;
+    }
+
+    public void setActivated(boolean activated) {
+        this.activated = activated;
+    }
+
+    public String getActivationOtpHash() {
+        return activationOtpHash;
+    }
+
+    public void setActivationOtpHash(String activationOtpHash) {
+        this.activationOtpHash = activationOtpHash;
+    }
+
+    public LocalDateTime getActivationOtpExpiresAt() {
+        return activationOtpExpiresAt;
+    }
+
+    public void setActivationOtpExpiresAt(LocalDateTime activationOtpExpiresAt) {
+        this.activationOtpExpiresAt = activationOtpExpiresAt;
+    }
+
+    public int getActivationOtpAttempts() {
+        return activationOtpAttempts;
+    }
+
+    public void setActivationOtpAttempts(int activationOtpAttempts) {
+        this.activationOtpAttempts = activationOtpAttempts;
     }
 }
